@@ -8,6 +8,8 @@ PureGamma Harness 将编程、浏览器自动化、办公、技能和上下文�
 
 [下载桌面版](https://github.com/xxxxxwater/PureGamma-harness/releases) · [安装与插件说明](pg-harness/README.zh.md) · [用户指南](docs/user/guide/index.zh.md)
 
+[DeepSeek V4.1 Flash 1214](docs/user/guide/providers.zh.md) 沿用官方模型 ID `deepseek-flash`。新添加的 DeepSeek 模型默认启用文本与图片输入。使用纯文本服务时，请取消勾选图片。
+
 <a id="harness-capabilities"></a>
 
 ## Harness 能力

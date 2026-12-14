@@ -8,6 +8,8 @@ PureGamma Harness brings coding, browser automation, office work, skills, and co
 
 [Download the desktop release](https://github.com/xxxxxwater/PureGamma-harness/releases) · [Installation and plugin guide](pg-harness/README.md) · [User guide](docs/user/guide/index.md)
 
+[DeepSeek V4.1 Flash 1214](docs/user/guide/providers.md) uses the official `deepseek-flash` model ID. Newly added DeepSeek models start with text and image input enabled. Turn Image off for text-only endpoints.
+
 <a id="harness-capabilities"></a>
 
 ## Harness capabilities

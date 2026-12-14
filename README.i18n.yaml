@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write README.md
 /puregamma-harness:
-  en: 7c244e4bf1f8d37e
-  zh: 92af102953d9680f
+  en: 4ed443fd1ffdfcaf
+  zh: 4e7ad5f3fc696284
 /puregamma-harness/harness-capabilities:
   en: 4655022013068d1b
   zh: 9915ab6029493690

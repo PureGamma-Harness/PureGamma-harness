@@ -99,7 +99,8 @@ function stopReason(raw: unknown): FinishReason {
 /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
- * @throws LlmError `MALFORMED_RESPONSE` for repeated call IDs within a response or a `tool_use` stop without calls.
+ * @throws LlmError `MALFORMED_RESPONSE` for repeated call IDs, a `tool_use` stop without calls, or
+ *   malformed completed tool arguments. The last case reports usage and the one-based block position.
  * @returns blocks, final usage and a finish on success. Refusals yield usage before throwing `CONTENT_REFUSED`.
  */
 export async function* translate(events: AsyncIterable<Record<string, unknown>>, model: string): AsyncGenerator<StreamChunk> {
@@ -163,16 +164,21 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
       if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
       if (reason.kind === 'tool-calls' && callIds.size === 0) return malformed('tool_use stop without a tool call')
       if (blocks.size === 0 && reason.kind === 'stop') throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
+      // The provider has settled usage even when a completed call cannot be executed.
+      yield { type: 'usage', usage }
       // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
       if (reason.kind !== 'max-tokens') {
-        for (const { content } of blocks.values()) {
+        for (const { content, index } of blocks.values()) {
           if (content.type !== 'tool-call') continue
           let parsed: unknown
-          try { parsed = JSON.parse(content.arguments) } catch (_invalidProviderToolJson) { return malformed('tool input is invalid JSON') }
-          object(parsed)
+          try { parsed = JSON.parse(content.arguments) } catch (_invalidProviderToolJson) {
+            return malformed(`tool input at content block ${index + 1} is invalid JSON`)
+          }
+          if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            return malformed(`tool input at content block ${index + 1} must be a JSON object`)
+          }
         }
       }
-      yield { type: 'usage', usage }
       yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
       return
     }

@@ -1,9 +1,10 @@
 /** Protocol invariants at JSON/SSE boundaries, including partial and failed responses. */
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { describe, expect, it } from 'vitest'
 import { translate } from '../src/translate.ts'
 import { parseSse } from '../src/sse.ts'
 import { providerError } from '../src/transport.ts'
-import { assemble, chunks, end, events, MODEL, sse, start, textEvents } from './helpers.ts'
+import { adapter, assemble, chunks, end, events, MODEL, options, server, sse, start, textEvents } from './helpers.ts'
 
 describe('Messages stream', () => {
   it('streams text already present in the starting block', async () => {
@@ -138,6 +139,42 @@ describe('Messages stream', () => {
       { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'a', name: 'read', input: {} } },
       { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json } },
       { type: 'content_block_stop', index: 0 }, ...end('tool_use')]), MODEL))).rejects.toMatchObject({ code: 'MALFORMED_RESPONSE' })
+  })
+
+  it.each([
+    { raw: '{"path":"private"', problem: 'is invalid JSON' },
+    { raw: 'null', problem: 'must be a JSON object' },
+    { raw: '["private"]', problem: 'must be a JSON object' },
+    { raw: 'true', problem: 'must be a JSON object' },
+  ])('accounts for a malformed parallel Flash call without echoing its arguments %#', async ({ raw, problem }) => {
+    const model = 'deepseek-flash'
+    const values = [
+      { ...start, message: { ...start.message, model } },
+      ...textEvents.slice(1, 4),
+      { type: 'content_block_start', index: 7, content_block: { type: 'tool_use', id: 'a', name: 'read', input: { page: 1 } } },
+      { type: 'content_block_start', index: 13, content_block: { type: 'tool_use', id: 'b', name: 'read', input: {} } },
+      { type: 'content_block_delta', index: 13, delta: { type: 'input_json_delta', partial_json: raw } },
+      { type: 'content_block_stop', index: 13 },
+      { type: 'content_block_stop', index: 7 },
+      { type: 'message_delta', delta: {}, usage: { output_tokens: 3, cache_read_input_tokens: 11, cache_creation_input_tokens: 2 } },
+      ...end('tool_use'),
+    ]
+    const http = await server(response => response.end(sse(values)))
+    try {
+      const stream = adapter({ baseURL: http.url }).stream(options({ model }))
+      const output: StreamChunk[] = []
+      const consume = async () => { for await (const chunk of stream) output.push(chunk) }
+      await expect(consume()).rejects.toMatchObject({
+        code: 'MALFORMED_RESPONSE',
+        message: `DeepSeek Messages stream: tool input at content block 3 ${problem}`,
+      })
+      expect(http.requests.map(request => request.body.model)).toEqual([model])
+      expect(output.filter(chunk => chunk.type === 'usage' || chunk.type === 'finish')).toEqual([
+        { type: 'usage', usage: { inputTokens: 12, outputTokens: 5, cacheReadTokens: 11, cacheWriteTokens: 2, totalTokens: 30 } },
+      ])
+    } finally {
+      await http.close()
+    }
   })
 
   it('refuses unsupported response content, empty responses and premature EOF', async () => {

@@ -99,13 +99,16 @@ function stopReason(raw: unknown): FinishReason {
 /** Translate decoded SSE data into the Harness stream protocol.
  * @param events - framed, decoded provider events in arrival order.
  * @param model - requested model id stored in durable replay state.
- * @returns blocks, one final usage value, and exactly one terminal finish.
+ * @throws LlmError `MALFORMED_RESPONSE` for repeated call IDs within a response or a `tool_use` stop without calls.
+ * @returns blocks, final usage and a finish on success. Refusals yield usage before throwing `CONTENT_REFUSED`.
  */
 export async function* translate(events: AsyncIterable<Record<string, unknown>>, model: string): AsyncGenerator<StreamChunk> {
   const blocks = new Map<number, Block>()
+  const callIds = new Set<ToolCallId>()
   const usage: TokenUsage = { inputTokens: 0, outputTokens: 0 }
   let started = false
   let reason: FinishReason | undefined
+  let refused = false
   for await (const event of events) {
     if (event.type === 'message_start') {
       if (started) return malformed('duplicate message_start')
@@ -118,10 +121,16 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
       continue
     }
     if (!started) return malformed('event precedes message_start')
+    // A refusal may still be followed by usage deltas. Discard any further content.
+    if (refused && event.type !== 'message_delta' && event.type !== 'message_stop') continue
     if (event.type === 'content_block_start') {
       const wireIndex = indexOf(event)
       if (blocks.has(wireIndex) || reason !== undefined) return malformed('block starts after settlement or repeats an index')
       const block = startBlock(event, blocks.size)
+      if (block.content.type === 'tool-call') {
+        if (callIds.has(block.content.id)) return malformed('duplicate tool call id')
+        callIds.add(block.content.id)
+      }
       blocks.set(wireIndex, block)
       yield { type: 'block-start', index: block.index, blockType: block.content.type }
       if (block.content.type === 'text' || block.content.type === 'reasoning') {
@@ -142,10 +151,17 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
       }
     } else if (event.type === 'message_delta') {
       const delta = object(event.delta)
-      if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
+      if (delta.stop_reason === 'refusal') refused = true
+      else if (delta.stop_reason != null) reason = stopReason(delta.stop_reason)
       if (event.usage !== undefined) updateUsage(usage, event.usage)
     } else {
+      usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
+      if (refused) {
+        yield { type: 'usage', usage }
+        throw new LlmError('DeepSeek refused the response', 'CONTENT_REFUSED')
+      }
       if (reason === undefined || [...blocks.values()].some(block => !block.closed)) return malformed('message_stop without settled blocks and stop reason')
+      if (reason.kind === 'tool-calls' && callIds.size === 0) return malformed('tool_use stop without a tool call')
       if (blocks.size === 0 && reason.kind === 'stop') throw new LlmError('DeepSeek Messages returned no content', 'EMPTY_RESPONSE')
       // Truncated tool JSON is retained in the stream, then pruned by the shared assembler.
       if (reason.kind !== 'max-tokens') {
@@ -156,7 +172,6 @@ export async function* translate(events: AsyncIterable<Record<string, unknown>>,
           object(parsed)
         }
       }
-      usage.totalTokens = usage.inputTokens + usage.outputTokens + (usage.cacheReadTokens ?? 0) + (usage.cacheWriteTokens ?? 0)
       yield { type: 'usage', usage }
       yield { type: 'finish', reason, replayState: replayState(model, [...blocks.values()].map(block => block.replay)) }
       return
